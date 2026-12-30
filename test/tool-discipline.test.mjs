@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyToolDiscipline,missingEvidence} from '../lib/tool-discipline.js';
+import {executeProbe} from '../lib/tool-runtime.js';
 function registerDocumentTools(ctx,worker){ctx.tools.register({name:'read_document',parameters:{},async execute(args,exec){const files=currentFiles(exec.agent);const value=await worker.call('document',{path:args.path||ctx.get('attachments').fileHostPath(files[0])});return JSON.stringify(value);},output:{render:(_args,text)=>[{type:'text',text}]}});}
 import {currentFiles} from '../lib/shared/attachments.js';
 
@@ -15,6 +16,134 @@ function harness(){
 }
 const signal=()=>new AbortController().signal;
 const user=content=>({source:{kind:'user'},content});
+function batchHarness(version){
+ const h=harness(),tools=h.ctx.tools,{execute,schemas}=tools;
+ if(version==='0.4'){
+  tools.getAll=agent=>{
+   assert.equal(agent,h.agent);
+   return schemas().map(t=>({...t,output:{private:'hidden'},deferLoading:true}));
+  };
+  delete tools.schemas;
+ }else tools.setExecutor=()=>{};
+ tools.execute=async input=>{
+  assert.equal(input.agent,h.agent);
+  assert.equal(input.log,undefined);
+  assert.equal(input.calls.length,1);
+  const [call]=input.calls;
+  assert.equal(call.type,'tool-call');
+  assert.equal(typeof call.arguments,'string');
+  assert.ok(call.id);
+  const result=await execute({agent:input.agent,signal:input.signal,callId:call.id,name:call.name,arguments:JSON.parse(call.arguments)});
+  return {results:[{callId:call.id,result}],additionalContexts:[{content:[{type:'text',text:'notice-'+call.name}]}],concluded:false};
+ };
+ return h;
+}
+for(const version of ['0.2.2','0.4'])test(version+' batch probes use scoped tools and preserve evidence and notices once',async()=>{
+ const h=batchHarness(version);
+ registerDocumentTools(h.ctx,{async call(){return {text:'real document'};}});
+ applyToolDiscipline(h.ctx,{maxEvidenceRetries:2});
+ const messages=[user([{type:'text',text:'读取附件'},{type:'file',attachment:{name:'lesson.pdf',attachmentId:'abc',bytes:1}}])];
+ const payload={agent:h.agent,messages,turn:1,signal:signal()};
+ const result=await h.handlers['agent/pre-step'](payload,async()=>({kind:'enter',messages}));
+ assert.deepEqual(h.calls.map(c=>c.name),['tool_context','read_document']);
+ assert.deepEqual(h.calls[1].arguments,{attachment:'lesson.pdf',limit:3,images:true});
+ assert.notEqual(h.calls[0].callId,h.calls[1].callId);
+ assert.match(JSON.stringify(result.messages),/real document/);
+ assert.equal(result.messages.filter(m=>m.content[0].text==='notice-read_document').length,1);
+ await h.handlers['agent/turn-stopping'](payload);
+ assert.equal(h.steering.length,0);
+ const help=await executeProbe(h.ctx.tools,payload,'tool_help',{name:'tool_context'});
+ const schema=JSON.parse(help.result.content[0].text);
+ assert.equal(schema.name,'tool_context');
+ assert.equal(schema.output,undefined);
+ if(version==='0.4')assert.equal(schema.deferLoading,true);
+});
+test('restricted roots never fall back to hidden tools, and rejected steps are untouched',async()=>{
+ const h=batchHarness('0.4');
+ registerDocumentTools(h.ctx,{async call(){throw Error('hidden');}});
+ applyToolDiscipline(h.ctx,{maxEvidenceRetries:2});
+ h.ctx.tools.getAll=()=>[{name:'run_code',parameters:{}}];
+ const messages=[user([{type:'file',attachment:{name:'lesson.pdf'}}])];
+ const payload={agent:h.agent,messages,turn:1,signal:signal()};
+ const result=await h.handlers['agent/pre-step'](payload,async()=>({kind:'enter',messages}));
+ assert.match(JSON.stringify(result.messages),/未开放/);
+ assert.equal(h.calls.length,0);
+ h.ctx.tools.getAll=()=>{throw Error('must not enumerate');};
+ const stop={kind:'stop'};
+ assert.equal(await h.handlers['agent/pre-step'](payload,async()=>stop),stop);
+});
+test('nested failures use the scoped schema and omit implementation metadata',async()=>{
+ const h=batchHarness('0.4');
+ applyToolDiscipline(h.ctx,{maxEvidenceRetries:2});
+ const exec={name:'inner',agent:h.agent,signal:signal(),schema:{name:'inner',parameters:{visible:true},output:{private:true}},definition:{name:'inner',parameters:{private:true}}};
+ const result=await h.handlers['tools/post-execute'](exec,{isError:true},async()=>({kind:'accept'}));
+ assert.match(JSON.stringify(result.additionalContexts),/visible/);
+ assert.doesNotMatch(JSON.stringify(result.additionalContexts),/private/);
+});
+test('invalid batch receipts do not replay probes and cancellation stops dispatch',async()=>{
+ let count=0;
+ const tools={getAll:()=>[],async execute(){count++;return {results:[{callId:'wrong',result:{}}]};}};
+ await assert.rejects(executeProbe(tools,{signal:signal()},'tool_context',{}),/batch receipt/);
+ await assert.rejects(executeProbe(tools,{signal:AbortSignal.abort()},'tool_context',{}),{name:'AbortError'});
+ assert.equal(count,1);
+});
+test('host-owned runtime memory emits a separate durable warning without claiming removal',async()=>{
+ const h=batchHarness('0.4');
+ applyToolDiscipline(h.ctx,{maxEvidenceRetries:2});
+ const messages=[user([{type:'text',text:'hello'}])];
+ const memory={source:{kind:'runtime-context'},content:[{type:'text',text:'# DSH memory\nread_document fails with a sandbox error'}]};
+ const decision=await h.handlers['agent/pre-step']({agent:h.agent,messages,turn:1,signal:signal()},async()=>({kind:'enter',messages:[...messages,memory]}));
+ assert.equal(decision.messages[1],memory);
+ const hints=JSON.stringify(decision.messages.filter(m=>m.source?.kind==='tool-discipline'));
+ assert.match(hints,/可能过期/);assert.doesNotMatch(hints,/已过滤/);
+});
+test('downstream admission can remove an upload before any preflight reads it',async()=>{
+ const h=batchHarness('0.4');
+ registerDocumentTools(h.ctx,{async call(){throw Error('not admitted');}});
+ applyToolDiscipline(h.ctx,{maxEvidenceRetries:2});
+ const messages=[user([{type:'file',attachment:{name:'removed.pdf'}}])];
+ const result=await h.handlers['agent/pre-step']({agent:h.agent,messages,turn:1,signal:signal()},async()=>({kind:'enter',messages:[]}));
+ assert.deepEqual(h.calls,[]);assert.deepEqual(result.messages,[]);
+});
+test('native image blocks are visual input, not file-store uploads or directory requests',async()=>{
+ const h=batchHarness('0.4');
+ registerDocumentTools(h.ctx,{async call(){throw Error('not a file');}});
+ applyToolDiscipline(h.ctx,{maxEvidenceRetries:2});
+ for(const turn of [1,2]){
+  const messages=[user([{type:'text',text:'读取附件，图片好看吗？'},{type:'image',attachment:{attachmentId:'abc'},offloaded:turn===2}])];
+  const payload={agent:h.agent,messages,turn,signal:signal()};
+  await h.handlers['agent/pre-step'](payload,async()=>({kind:'enter',messages}));
+  await h.handlers['agent/turn-stopping'](payload);
+  assert.equal(h.steering.length,turn-1);
+ }
+ assert.deepEqual(h.calls.map(c=>c.name),['tool_context','tool_context']);
+});
+test('workspace changes affect tool_context and relative reread verification',async()=>{
+ const h=batchHarness('0.4');
+ let cwd=process.cwd()+'/new';
+ h.ctx.get=name=>name==='workingDirectory'?{get:session=>{assert.equal(session,h.agent.session);return cwd;}}:undefined;
+ applyToolDiscipline(h.ctx,{maxEvidenceRetries:2});
+ const messages=[user([{type:'text',text:'修改代码'}])];
+ const payload={agent:h.agent,messages,turn:1,signal:signal()};
+ const decision=await h.handlers['agent/pre-step'](payload,async()=>({kind:'enter',messages}));
+ assert.equal(JSON.parse(decision.messages.at(1).content[1].text).cwd,cwd);
+ const emit=name=>h.handlers['tools/result']({agent:h.agent,name,arguments:{file_path:'project.js'}},{content:[{type:'text',text:'OK'}]});
+ emit('write');cwd=process.cwd();emit('read');await h.handlers['agent/turn-stopping'](payload);
+ assert.equal(h.steering.length,1);
+ cwd=process.cwd()+'/new';emit('read');await h.handlers['agent/turn-stopping'](payload);
+ assert.equal(h.steering.length,1);
+});
+test('a remote workspace never auto-scans local photo paths',async()=>{
+ const h=batchHarness('0.4');
+ h.ctx.get=()=>({host:()=>({cwd:'/remote'})});
+ h.ctx.tools.register({name:'photo_catalog',parameters:{}});
+ applyToolDiscipline(h.ctx,{maxEvidenceRetries:2});
+ const messages=[user([{type:'text',text:'在 "D:\\Photos" 中挑选最佳照片'}])];
+ const decision=await h.handlers['agent/pre-step']({agent:h.agent,messages,turn:1,signal:signal()},async()=>({kind:'enter',messages}));
+ const env=JSON.parse(decision.messages[1].content[1].text);
+ assert.equal(env.cwd,'/remote');assert.equal(env.remote,true);
+ assert.deepEqual(h.calls.map(c=>c.name),['tool_context']);
+});
 test('native attachments are read before first inference and exposed as durable evidence',async()=>{
  const h=harness();let reads=0;
  registerDocumentTools(h.ctx,{async call(op,args){reads++;assert.equal(op,'document');assert.equal(args.path,'/fixture.pdf');return {pages:[{page:1,text:'Verified calculus lesson'}],truncated:false};}});

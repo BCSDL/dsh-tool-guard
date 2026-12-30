@@ -30,17 +30,18 @@ test('photos require full inventory, delivered pixels, persisted reviews and qua
 });
 test('memory filtering removes transient assertions but preserves preferences and user text',()=>{
  const text='# DSH memory\n- User prefers Chinese.\n- read_document fails with a sandbox error.\n- no photos from the last month are present.';
- const result=sanitizeMemory([{source:{kind:'runtime-context'},content:[{type:'text',text}]},{source:{kind:'user'},content:[{type:'text',text}]}]);
+ const result=sanitizeMemory([{source:{kind:'memory'},content:[{type:'text',text}]},{source:{kind:'user'},content:[{type:'text',text}]}]);
  assert.equal(result.removed,2);assert.ok(result.messages[0].content[0].text.includes('prefers Chinese'));assert.equal(result.messages[1].content[0].text,text);
 });
 test('current date cannot be replaced by the newest filename year',()=>{
  assert.match(semanticProblem({currentYear:2026},'基于当前日期（2025年1月）筛选'),/年份/);
  assert.equal(semanticProblem({currentYear:2026},'这些文件来自2025年1月。'),'');
 });
-test('runtime memory section metadata stays consistent with filtered content',()=>{
+test('runtime memory is flagged but the host-owned snapshot is left intact',()=>{
  const memory='# DSH memory\n- User prefers Chinese.\n- read_document fails with a sandbox error.';
- const result=sanitizeMemory([{source:{kind:'runtime-context',sections:[{name:'dsh-memory',text:memory}]},content:[{type:'text',text:'Runtime context\n\n'+memory}]}]);
- assert.equal(result.removed,1);assert.ok(result.messages[0].content[0].text.includes(result.messages[0].source.sections[0].text));
+ const snapshot={source:{kind:'runtime-context',sections:[{name:'dsh-memory',text:memory},{name:'time',text:'当前时间'}]},content:[{type:'text',text:'Runtime context\n\n'+memory}]};
+ const result=sanitizeMemory([snapshot]);
+ assert.equal(result.removed,0);assert.equal(result.staleRuntime,1);assert.equal(result.messages[0],snapshot);
 });
 test('individual attached image evaluation needs pixels but no directory catalog',()=>{
  assert.match(semanticProblem({needsVisual:true,needsPhotos:false},'无法判断图片好看吗'),/实际图片/);

@@ -1,8 +1,15 @@
-> Windows installer fix 0.1.1: PowerShell scripts include an explicit UTF-8 BOM for Windows PowerShell 5.1 and PowerShell 7. Plugin runtime behavior is unchanged.
-
 # dsh-tool-guard
 
 通用工具指导和证据检查。注册 tool_context/tool_help，并通过 DSH 事件检查本轮真实工具结果、日期、截断、修改后重读、重复调用及旧记忆。不负责解析文件、图片评分或课程处理。没有 Python、GPU、端口、后台服务或课堂依赖。
+
+## 0.1.2 兼容性更新
+
+- 适配 DSH 0.4.0-rc.2 的工具注册表和批量执行接口，同时保留 0.2.0 的单次调用和 0.2.2-rc.5 的批量调用。
+- 仅在当前 Agent 可以直接调用相应工具时自动检查环境、读取附件或预览图片。受限预设中不尝试通过其他注册表调用隐藏的工具。
+- 工具帮助和报错提示只显示模型可见的参数说明。检查批量调用的返回编号，保留宿主附加的提示，取消或返回异常时不重复调用。
+- 根据当前工作区检查相对路径，切换到远程工作区后不自动扫描本机照片。原生图片可直接用于评图，已卸载的图片不计入取证。
+- 对宿主会重新生成的动态记忆，另发时效核实提醒，不改写快照或原始记忆文件。
+- 保留 0.1.1 的 Windows 安装脚本编码修复，兼容 Windows PowerShell 5.1 和 PowerShell 7。
 
 ## 独立安装与边界
 
