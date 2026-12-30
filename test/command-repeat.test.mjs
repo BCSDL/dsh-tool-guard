@@ -11,7 +11,7 @@ const receipt=(code=1,extra={},output='AssertionError: SECRET_FROM_SOURCE')=>({
 const record=(s,e=shell(),r=receipt(),w=workspace,flags={})=>observeCommand(s,e,r,w,{failed:r.value?.exitCode!==0,...flags});
 const denial=(s,e=shell(),w=workspace)=>denialForCommand(s,e,w);
 
-test('one refusal for an immediate duplicate, preserving the real failure without copying logs',()=>{
+test('consecutive duplicates preserve the real failure without copying logs',()=>{
   for (const command of ['node ranges.test.cjs','node --test ranges.test.cjs','python -B -m unittest -v test_ledger.py','python -m pytest -q','npm test']) {
     const s=state(),e=shell(command);
     record(s,e);
@@ -20,8 +20,26 @@ test('one refusal for an immediate duplicate, preserving the real failure withou
     assert.doesNotMatch(msg,/SECRET/);
     assert.equal(denial(s,e),msg,'pre-execute and dispatch may each inspect the call');
     assert.equal(record(s,e,{isError:true,error:{message:msg}}),true);
-    assert.equal(denial(s,e),undefined,'do not trap the model in a denial loop');
+    assert.equal(denial(s,e),msg,'a third launch must not slip through');
+    assert.equal(record(s,e,{isError:true,error:{message:msg}}),true);
+    assert.equal(denial(s,e),msg);
+    record(s,{name:'read',arguments:{file_path:'lib.js'}},{value:{}});
+    assert.equal(denial(s,e),undefined);
   }
+});
+
+test('repeated denials after a passing suite do not extend its original deadline',t=>{
+  let now=100;
+  t.mock.method(performance,'now',()=>now);
+  const s=state(),e=shell('python -B -m unittest -v test_ledger.py');
+  record(s,e,receipt(0,{},'Ran 3 tests in 0.001s\nOK'));
+  for (now of [200,300,60099]) {
+    const msg=denial(s,e);
+    assert.match(msg,/退出码 0/);
+    assert.equal(record(s,e,{isError:true,error:{message:msg}}),true);
+  }
+  now=60101;
+  assert.equal(denial(s,e),undefined);
 });
 
 test('successful verification keeps its evidence but can run again after a change or new turn',()=>{
