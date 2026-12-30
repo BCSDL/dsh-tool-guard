@@ -101,11 +101,22 @@ test('actual stopping hook steers a plan, keeps correction state and terminates 
  await hooks['agent/pre-step'](p,async()=>({kind:'enter',messages}));
  const result=(name,a,v)=>hooks['tools/result']({agent,name,arguments:a},receipt(v));
  const post=await hooks['tools/post-execute']({agent,name:'pwsh',signal},receipt({exitCode:1}),async()=>({kind:'accept'}));
- assert.match(JSON.stringify(post),/退出码 1/);
+ assert.match(JSON.stringify(post.content),/退出码 1/);
  result('pwsh',{command:cmd},{exitCode:1});
  hooks['agent/turn-stopping'](p);assert.equal(steering.length,1);
  await hooks['agent/pre-step'](p,async()=>({kind:'enter',messages:steering}));
  result('edit',{file_path:'main.py'},{});result('read',{file_path:'main.py'},{});
  hooks['agent/turn-stopping'](p);assert.equal(steering.length,2);
  result('pwsh',{command:cmd},{exitCode:0});hooks['agent/turn-stopping'](p);assert.equal(steering.length,2);
+});
+test('Node IPC errors require the same test file in the same workspace',()=>{
+ const s=setup();
+ const label='node --test sample.test.cjs';
+ progress(s,call('pwsh',{command:label}),receipt({exitCode:1},'Error: spawn EPERM at node:internal/test_runner/runner:562'),work);
+ run(s,0,'node other.test.cjs');assert.match(progressProblem(s),/子进程/);
+ edit(s);read(s);run(s,0,'node sample.test.cjs',{cwd:path.join(work.cwd,'other')});assert.ok(s.launchFailure);
+ run(s,0,'node sample.test.cjs');
+ assert.equal(s.launchFailure,null);
+ assert.ok(s.checks.size);
+ run(s,0,'node other.test.cjs');assert.equal(progressProblem(s),'');
 });
