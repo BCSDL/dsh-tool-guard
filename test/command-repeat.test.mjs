@@ -39,6 +39,19 @@ test('successful verification keeps its evidence but can run again after a chang
   }
 });
 
+test('a Node runner spawn failure blocks a duplicate launch, not the same-file direct test or a real permission retry',()=>{
+  const s=state(),e=shell('node --test ranges.test.cjs');
+  const diagnostic='Error: spawn EPERM at TestContext (node:internal/test_runner/runner:562:21)';
+  record(s,e,receipt(1,{},diagnostic));
+  assert.match(denial(s,e),/子进程.*node ranges.test.cjs/);
+  assert.equal(denial(s,shell('node ranges.test.cjs')),undefined);
+  for(const r of [receipt(1,{},'EPERM'),receipt(1,{},diagnostic+' [sandbox: denied]'),
+                  receipt(1,{sandbox:{denied:true}},diagnostic),receipt(1,{timedOut:true},diagnostic)]){
+    record(s,e,r);assert.equal(denial(s,e),undefined);
+  }
+  const repeated=state('连续执行两次测试');
+  record(repeated,e,receipt(1,{},diagnostic));assert.equal(denial(repeated,e),undefined);
+});
 test('key uses actual directory, native tool and execution arguments',()=>{
   const s=state();
   record(s,shell(),receipt(1,{cwd:'C:\\work\\Project\\unit'}));
