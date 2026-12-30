@@ -39,7 +39,7 @@ test('project output ceiling expires with the task without changing model, effor
   t.state.longOutput=false;t.state.workspace.remote=true;assert.deepEqual(await t.request(base),base);
   assert.deepEqual(env({gemmaStepTokens:0}).on,{});
 });
-test('one uncommitted attempt may recover, never schedule a tool or retain private text',async()=>{
+test('one uncommitted attempt per step may recover, never schedule a tool or retain private text',async()=>{
   const t=env();
   t.attempt({type:'reasoning-delta',text:'private'});
   const action=await t.finish();assert.equal(action.kind,'retry');
@@ -49,6 +49,14 @@ test('one uncommitted attempt may recover, never schedule a tool or retain priva
   assert.doesNotMatch(JSON.stringify([t.state,t.journal]),/private/);
   t.attempt();assert.equal(await t.finish(),undefined);
   assert.ok(t.state.stopAfterLimit);
+});
+test('a second recovery requires a new step AND new task results and is the last',async()=>{
+  const t=env();
+  t.attempt();assert.equal((await t.finish()).kind,'retry');
+  t.p.step++;t.attempt();assert.equal(await t.finish(),undefined);
+  t.state.successes=1;t.attempt();assert.equal((await t.finish()).kind,'retry');
+  t.p.step++;t.state.successes=2;t.attempt();assert.equal(await t.finish(),undefined);
+  assert.equal(t.state.stopAfterLimit,true);
 });
 test('a truncated plan can recover while a test is pending, a useful answer survives',async()=>{
   const t=env(),text={type:'text-delta',text:'short'};
