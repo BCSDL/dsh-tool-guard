@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {taskIntent,denyCall} from '../lib/task-policy.js';
-import {progress,initProgress,outcome,canReportBlocker,progressProblem,resume,instructions} from '../lib/task-progress.js';
+import {progress,initProgress,outcome,canReportBlocker,repeatedBlocker,progressProblem,resume,instructions} from '../lib/task-progress.js';
 import {applyToolDiscipline} from '../lib/tool-discipline.js';
 
 const work={cwd:process.cwd(),remote:false};
@@ -15,6 +15,27 @@ const run=(s,exitCode,command=cmd,extra={})=>progress(s,call('pwsh',{command}),r
 const edit=(s,name='main.py')=>progress(s,call('write',{file_path:name,content:'fixed'}),receipt({before:'broken',after:'fixed'}),work);
 const read=(s,name='main.py')=>progress(s,call('read',{file_path:name}),receipt(),work);
 
+test('negative reports and questions about pass status are not claims of success',()=>{
+ const s=setup('运行项目数据校验，只检查，不要创建数据。');
+ run(s,1,'node validate.cjs');
+ for (const text of ['校验未能通过，缺少名单。','无法判断测试是否通过。','测试没有全部通过，缺少输入。','校验无法通过。'])
+  assert.equal(canReportBlocker(s,text),true,text);
+ for (const text of ['全部测试通过。','缺少名单但校验已通过。','测试未能通过。现在全部测试通过。'])
+  assert.equal(canReportBlocker(s,text),false,text);
+});
+test('local Gemma avoids re-asking for unchanged blockers without suppressing progress or success checks',()=>{
+ const s=setup(),msg='无法运行，权限被拒。',reason='请核对启动条件。';
+ run(s,1);s.localGemma=true;s.successes=0;
+ assert.equal(repeatedBlocker(s,msg,reason),false);
+ assert.equal(repeatedBlocker(s,msg,reason),true);
+ assert.equal(repeatedBlocker(s,msg+'测试已通过。',reason),false);
+ s.successes++;assert.equal(repeatedBlocker(s,msg,reason),false);
+ assert.equal(repeatedBlocker(s,msg,'另外的阻碍'),false);
+ s.localGemma=false;assert.equal(repeatedBlocker(s,msg,'另外的阻碍'),false);
+ s.localGemma=true;s.retries=2;
+ edit(s);run(s,0);
+ assert.equal(canReportBlocker(s,'先前失败，目前运行结果为 OK。'),false);
+});
 test('structured values take precedence over stdout, pending is not success',()=>{
  for(const v of [{exitCode:1},{exitCode:null},{exitCode:0,timedOut:true},{exitCode:0,signal:'INT'},{exitCode:0,aborted:true},{exitCode:0,sandbox:{denied:true}},{kind:'background',jobId:'abc'}])
   assert.ok(outcome('pwsh',receipt(v,'passed')).failed);
